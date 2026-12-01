@@ -1,5 +1,7 @@
 # VinciTasks
 
+![CI](https://github.com/nesschtn/vincitasks/actions/workflows/ci.yml/badge.svg)
+
 API de gestion de tâches utilisée comme fil rouge du module **CI/CD – M1** (Mastère DevOps, Sup de Vinci 2026-2027).
 
 ## Lancer en local
@@ -24,5 +26,3 @@ python wsgi.py                   # API sur http://localhost:8000
 | POST | /tasks/<id>/done | Marque une tâche comme terminée |
 | GET | /tasks/search?q= | Recherche par titre |
 | POST | /tasks/import | Import YAML d'une liste de titres |
-test
-test
