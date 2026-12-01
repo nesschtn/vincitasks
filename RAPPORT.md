@@ -30,7 +30,7 @@ Fichiers de contribution :
 
 ### 2. Preuve du refus de push direct
 
-![Push direct refusé](docs/captures/jour1-push-refuse.png)
+![Push direct refusé](docs/captures-jour1/jour1-push-refuse.png)
 
 Le push direct sur `main` est rejeté (`GH013: Repository rule violations`). Le commit local a ensuite été annulé avec `git reset --hard origin/main`.
 
@@ -39,7 +39,7 @@ Le push direct sur `main` est rejeté (`GH013: Repository rule violations`). Le 
 - PR #3 `feat/priorite-taches` : ajout du champ `priorite` (`basse`, `normale`, `haute`, défaut `normale`).
 - Commits conventionnels : `feat: ajout du champ priorite`, puis `test: priorite par defaut, haute et invalide`.
 - 3 tests ajoutés : priorité par défaut, priorité valide acceptée, priorité invalide refusée (code 400).
-- Revue : commentaire de <nom du relecteur> avant approbation.
+- Revue : commentaire de Valentin avant approbation.
 
 ### 4. Premier pipeline (TP 1B)
 
@@ -48,7 +48,7 @@ Le push direct sur `main` est rejeté (`GH013: Repository rule violations`). Le 
 
 **Test volontairement cassé (étape 9).** `test_health` modifié pour attendre `"KO"` au lieu de `"ok"` : la PR affiche une croix rouge. La cause apparaît dans les logs de l'étape `pytest` (`AssertionError: assert 'ok' == 'KO'`). La modification a ensuite été annulée avec `git revert`, et le pipeline est repassé au vert.
 
-![Test volontairement cassé](docs/captures/jour1-test-casse.png)
+![Test volontairement cassé](docs/captures-jour1/jour1-test-casse.png)
 
 **Délai entre le push et la détection de l'échec : <... min>.**
 Ce délai est important pour l'équipe, pour quatre raisons :
@@ -78,7 +78,7 @@ Ce délai est important pour l'équipe, pour quatre raisons :
 
 ### 7. Checks obligatoires et blocage d'une PR en échec
 
-![PR bloquée par les checks](docs/captures/jour1-pr-bloquee.png)
+![PR bloquée par les checks](docs/captures-jour1/jour1-pr-bloquee.png)
 
 Une PR contenant un test volontairement cassé passe le lint (`Lint (ruff)` vert) mais échoue sur les deux checks obligatoires `Tests (Python 3.11)` et `Tests (Python 3.12)`. La fusion est alors bloquée par le ruleset (« Required statuses must pass before merging »). Après correction du test, les checks repassent au vert et la fusion redevient possible.
 
@@ -89,7 +89,7 @@ Une PR contenant un test volontairement cassé passe le lint (`Lint (ruff)` vert
 - **Commit poussé après la fusion** : la correction d'indentation du `ci.yml` a été poussée sur une branche dont la PR était déjà fusionnée, et n'est donc jamais arrivée sur `main`. Une nouvelle PR a été nécessaire. Leçon : toujours repartir de `main` à jour pour une nouvelle branche.
 - **Échec du lint dans la CI** : ruff a signalé deux fichiers sans saut de ligne final (W292), non détectés en local faute d'avoir lancé `ruff` avant le commit. C'est exactement le rôle de la CI. Corrigé avec `ruff check . --fix`. Un hook pre-commit éviterait ce cas.
 
-  ![Erreur W292 détectée par ruff](docs/captures/jour1-lint-w292.png)
+  ![Erreur W292 détectée par ruff](docs/captures-jour1/jour1-lint-w292.png)
 
 - **Droits du relecteur** : mon binôme ne pouvait pas relire la PR tant qu'il n'était pas ajouté comme collaborateur du dépôt.
 
