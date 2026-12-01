@@ -111,6 +111,13 @@ jobs:
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"
 
+      - name: Résultat du test de fumée
+        run: |
+          echo "Réponse de /health :"
+          curl -fsS http://localhost:8000/health
+          echo ""
+          echo "✅ Test de fumée OK : version $VERSION déployée et opérationnelle"
+
       - name: Résumé du déploiement
         run: |
           {
