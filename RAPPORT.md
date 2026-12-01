@@ -46,7 +46,9 @@ Le push direct sur `main` est rejeté (`GH013: Repository rule violations`). Le 
 - Durée totale du job `test` : <...>
 - Durée de l'étape `pip install` : <...>
 
-**Test volontairement cassé (étape 9).** `test_health` modifié pour attendre `"ko"` : la PR affiche une croix rouge. La cause apparaît dans les logs de l'étape `pytest` (`AssertionError: assert 'ok' == 'ko'`). La modification a ensuite été annulée avec `git revert`, et le pipeline est repassé au vert.
+**Test volontairement cassé (étape 9).** `test_health` modifié pour attendre `"KO"` au lieu de `"ok"` : la PR affiche une croix rouge. La cause apparaît dans les logs de l'étape `pytest` (`AssertionError: assert 'ok' == 'KO'`). La modification a ensuite été annulée avec `git revert`, et le pipeline est repassé au vert.
+
+![Test volontairement cassé](docs/captures/jour1-test-casse.png)
 
 **Délai entre le push et la détection de l'échec : <... min>.**
 Ce délai est important pour l'équipe, pour quatre raisons :
@@ -78,7 +80,7 @@ Ce délai est important pour l'équipe, pour quatre raisons :
 
 ![PR bloquée par les checks](docs/captures/jour1-pr-bloquee.png)
 
-Une PR contenant un test volontairement cassé affiche les checks `Tests` en échec. Le bouton **Merge** est grisé (« Required statuses must pass before merging »). Après correction du test, les checks repassent au vert et la fusion redevient possible.
+Une PR contenant un test volontairement cassé passe le lint (`Lint (ruff)` vert) mais échoue sur les deux checks obligatoires `Tests (Python 3.11)` et `Tests (Python 3.12)`. La fusion est alors bloquée par le ruleset (« Required statuses must pass before merging »). Après correction du test, les checks repassent au vert et la fusion redevient possible.
 
 ### 8. Difficultés rencontrées
 
@@ -86,6 +88,9 @@ Une PR contenant un test volontairement cassé affiche les checks `Tests` en éc
 - **Historique de branche à nettoyer** : la branche `feat/priorite-taches` contenait des commits parasites (fichier vide, commit de test). Elle a été reconstruite avant la fusion pour ne garder que deux commits conventionnels.
 - **Commit poussé après la fusion** : la correction d'indentation du `ci.yml` a été poussée sur une branche dont la PR était déjà fusionnée, et n'est donc jamais arrivée sur `main`. Une nouvelle PR a été nécessaire. Leçon : toujours repartir de `main` à jour pour une nouvelle branche.
 - **Échec du lint dans la CI** : ruff a signalé deux fichiers sans saut de ligne final (W292), non détectés en local faute d'avoir lancé `ruff` avant le commit. C'est exactement le rôle de la CI. Corrigé avec `ruff check . --fix`. Un hook pre-commit éviterait ce cas.
+
+  ![Erreur W292 détectée par ruff](docs/captures/jour1-lint-w292.png)
+
 - **Droits du relecteur** : mon binôme ne pouvait pas relire la PR tant qu'il n'était pas ajouté comme collaborateur du dépôt.
 
 ## Jour 2 – Build, versionnement et déploiement continu
