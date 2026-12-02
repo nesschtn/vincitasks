@@ -383,4 +383,94 @@ Chaque PR passe par les mêmes contrôles que le reste : CI obligatoire, scan de
 ![Erreur de téléchargement de gitleaks](docs/captures-jour3/jour3-gitleaks-version-404.png)
 
 
+### Partie B – Pipeline de sécurité
+
+#### 7. Le workflow `security.yml` complet
+
+Déclencheurs : push sur `main`, PR vers `main`, chaque lundi à 6 h (`schedule`), et manuel (`workflow_dispatch`). Les 5 jobs tournent **en parallèle**.
+
+| Job (nom du check) | Outil et configuration | Bloquant | Règle PSSI |
+|---|---|---|---|
+| `Secrets (gitleaks)` | gitleaks sur l'historique complet, version figée, empreintes révoquées dans `.gitleaksignore` | Oui | R1 |
+| `SAST (Semgrep)` | conteneur `semgrep/semgrep:1.187.0`, règles `p/python` et `p/owasp-top-ten`, rapport SARIF publié dans *Security › Code scanning* (`upload-sarif`, seule permission `security-events: write`) | Non (rapport) | R4 |
+| `SAST (Bandit)` | `bandit -r app wsgi.py --severity-level medium` | Oui | R4 |
+| `Dépendances (pip-audit, Trivy)` | `pip-audit -r requirements.txt`, puis Trivy `fs` (`HIGH,CRITICAL`, `ignore-unfixed: true`, `exit-code: "1"`) | Oui | R3 |
+| `Image (Trivy, SBOM)` | `docker build`, Trivy `image` (mêmes seuils), puis SBOM CycloneDX archivé 90 jours | Oui | R3, R5, R6, R10 |
+
+**Choix de conception :**
+- **Moindre privilège** (R7) : `permissions: {}` au niveau du workflow. Seul le job Semgrep reçoit `security-events: write`, les autres ont uniquement `contents: read`.
+- **Versions figées** (`bandit==1.9.4`, `pip-audit==2.10.1`, image Semgrep, actions épinglées par SHA) : un même commit donne le même résultat partout, comme pour gitleaks.
+- **`if: always()`** sur la publication SARIF, sur Trivy `fs` et sur le SBOM : même si une étape précédente échoue, le rapport est publié, Trivy analyse quand même les dépendances, et **le SBOM est toujours produit**. Un inventaire est justement indispensable quand l'image est vulnérable.
+- **`ignore-unfixed: true`** : seules les vulnérabilités **disposant d'un correctif** sont bloquantes, ce qui correspond exactement à la PSSI R3. Une vulnérabilité sans correctif ne peut pas être traitée par une mise à jour : elle relève d'une analyse de risque, pas d'un blocage automatique.
+- **Semgrep non bloquant** : il couvre un spectre plus large (OWASP Top 10) avec davantage de faux positifs. Il sert de rapport à trier dans Code scanning, alors que Bandit, plus ciblé, fait foi pour le blocage (R4).
+
+**SBOM (R6, R10)** : l'artefact `sbom-cyclonedx` est produit et conservé 90 jours, même lorsque le scan de l'image échoue.
+
+![Artefacts du run : SBOM et rapport gitleaks](docs/captures-jour3/jour3-sbom-artefact.png)
+
+#### 8. Contrôles obligatoires et problèmes détectés
+
+Les checks `Secrets (gitleaks)`, `SAST (Bandit)`, `Dépendances (pip-audit, Trivy)` et `Image (Trivy, SBOM)` ont été ajoutés aux **status checks requis** du ruleset de `main`. Semgrep n'y figure pas, puisqu'il est non bloquant.
+
+![Checks de sécurité requis dans le ruleset](docs/captures-jour3/jour3-checks-requis.png)
+
+Lancé sur le code actuel (`workflow_dispatch`), le workflow **échoue** sur les trois jobs bloquants : Bandit, Dépendances et Image. Secrets et Semgrep sont verts. Le blocage est effectif : la PR de documentation ouverte ensuite n'a pas pu être fusionnée, ses checks de sécurité étant rouges. À partir de maintenant, aucune modification n'entre sur `main` tant que ces problèmes ne sont pas corrigés.
+
+![Run du workflow Sécurité sur main](docs/captures-jour3/jour3-securite-run-main.png)
+
+**Dépendances Python (pip-audit) : 25 vulnérabilités connues dans 4 paquets.**
+
+| Outil | Paquet | Version | Identifiants | Version corrigée | Fichier |
+|---|---|---|---|---|---|
+| pip-audit | Werkzeug | 3.0.3 | PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312 (7) | 3.0.6 à 3.1.9 | `requirements.txt` |
+| pip-audit | Jinja2 | 3.1.4 | PYSEC-2026-1471, -1472, -1475 (3) | 3.1.5 / 3.1.6 | `requirements.txt` |
+| pip-audit | requests | 2.31.0 | PYSEC-2026-1872, -1873, -2275 (3) | 2.32.0 à 2.33.0 | `requirements.txt` |
+| pip-audit | Flask | 3.0.3 | PYSEC-2026-2151 (1) | 3.1.3 | `requirements.txt` |
+
+*Le total de 25 compte certaines vulnérabilités en double : pip-audit les signale une fois par chemin de résolution.*
+
+![pip-audit](docs/captures-jour3/jour3-pip-audit.png)
+
+**Image de conteneur (Trivy `image`)** :
+
+| Outil | Composant | CVE | Sévérité | Installée | Corrigée | Analyse |
+|---|---|---|---|---|---|---|
+| Trivy image | `libzstd1` (Debian 13.8) | CVE-2026-124851 | **HIGH** | 1.5.7+dfsg-1 | 1.5.7+dfsg-1+deb13u1 | Fuite d'informations via un buffer non initialisé dans la bibliothèque de compression zstd. C'est un paquet de l'**image de base**, invisible pour pip-audit. Il se corrige en reconstruisant l'image sur une base `python:3.12-slim` à jour (R5). |
+
+![Trivy image](docs/captures-jour3/jour3-trivy-image.png)
+
+**Code source (Bandit, bloquant) :**
+
+| Outil | Règle | Fichier | Sévérité / confiance | Analyse |
+|---|---|---|---|---|
+| Bandit | B608 (CWE-89) injection SQL | `app/routes.py:69` | Medium / Low | `/tasks/search` concatène le paramètre `q` dans la requête : un attaquant peut lire ou modifier la base. À corriger avec une requête paramétrée. |
+| Bandit | B506 (CWE-20) `yaml.load` non sûr | `app/routes.py:77` | Medium / High | `yaml.Loader` permet d'instancier des objets Python arbitraires depuis le corps de la requête : exécution de code à distance. À corriger avec `yaml.safe_load`. |
+| Bandit | B104 écoute sur toutes les interfaces | `wsgi.py:6` | Medium / Medium | `app.run(host="0.0.0.0", port=8000, debug=True)`. En production, ce bloc n'est pas exécuté (gunicorn importe `app` directement) et l'écoute sur `0.0.0.0` est normale dans un conteneur. Mais lancé avec `python wsgi.py`, il expose le **débogueur Werkzeug** à tout le réseau, ce qui permet d'exécuter du code arbitraire (voir l'alerte CodeQL ci-dessous). À corriger avec `debug=False` (ou piloté par une variable d'environnement). |
+
+![Bandit](docs/captures-jour3/jour3-bandit-ci.png)
+
+**Code source (Semgrep, non bloquant, *Security › Code scanning*) :**
+
+| Outil | Règle | Fichier | Sévérité | Analyse |
+|---|---|---|---|---|
+| Semgrep | `python.lang.security.deserialization.avoid-pyyaml-load` | `app/routes.py:77` | Error | Même faille que Bandit B506 : désérialisation YAML non sûre, permettant d'exécuter du code arbitraire. |
+
+![Semgrep dans Code scanning](docs/captures-jour3/jour3-semgrep-code-scanning.png)
+
+**Code source (CodeQL, *Security › Code scanning*) :** l'activation des options de sécurité du dépôt a aussi activé l'analyse **CodeQL** automatique de GitHub (« default setup »), un troisième outil SAST. Sur `main`, il remonte 3 alertes :
+
+| Outil | Alerte | Fichier | Sévérité | Recoupe |
+|---|---|---|---|---|
+| CodeQL | Deserialization of user-controlled data | `app/routes.py:77` | **Critical** | Bandit B506, Semgrep `avoid-pyyaml-load` |
+| CodeQL | SQL query built from user-controlled sources | `app/routes.py:70` | **High** | Bandit B608 |
+| CodeQL | Flask app is run in debug mode | `wsgi.py:6` | **High** | Bandit B104 (même ligne) |
+
+CodeQL suit le **flux de données** : il montre que la valeur provient de la requête de l'utilisateur et atteint une fonction dangereuse. C'est pourquoi il classe ces failles en Critical et High, là où Bandit, qui analyse motif par motif, les classe en Medium. Les trois failles du code sont ainsi confirmées par trois outils indépendants.
+
+![Alertes CodeQL dans Code scanning](docs/captures-jour3/jour3-codeql-alertes.png)
+
+**Synthèse :** les outils se recoupent sur le code (Bandit, Semgrep et CodeQL trouvent tous le `yaml.load`), mais chacun apporte une couverture que les autres n'ont pas. pip-audit voit les dépendances Python déclarées, Trivy `image` voit en plus les paquets système de l'image de base, et Semgrep couvre plus largement l'OWASP Top 10. Ces corrections feront l'objet de la partie C : mise à jour des dépendances (en s'appuyant sur les PR Dependabot, Flask et Werkzeug ensemble), reconstruction de l'image et correction du code.
+
+**Avertissements relevés dans les runs** : *CodeQL Action v3 will be deprecated in December 2026* (le sujet impose `upload-sarif@v3`, il faudra passer en v4), et *Node.js 20 is deprecated* pour gitleaks-action, upload-sarif et upload-artifact. Ces montées de version seront proposées par Dependabot.
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
