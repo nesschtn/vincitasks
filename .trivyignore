@@ -1,0 +1,32 @@
+# =====================================================================
+# Exceptions de sécurité Trivy – VinciTasks
+# Chaque exception est une dérogation à la PSSI (R3), validée par le
+# RSSI et limitée à 30 jours maximum (R8). Le suffixe exp:AAAA-MM-JJ
+# fait expirer l'exception automatiquement : passé cette date, Trivy
+# signale de nouveau la vulnérabilité et le pipeline redevient bloquant.
+#
+# Format de chaque entrée :
+#   Identifiant  : CVE concernée
+#   Composant    : paquet et version
+#   Justification: pourquoi la vulnérabilité ne peut pas être corrigée
+#                  maintenant et pourquoi le risque est acceptable
+#   Mesure       : ce qui réduit le risque en attendant
+#   Validé par   : nom et fonction
+#   Créée le     : date
+#   Expire le    : date (30 jours maximum)
+# =====================================================================
+
+# --- EXCEPTION FICTIVE (démonstration du format, désactivée) ---------
+# Identifiant  : CVE-2026-00001 (fictive)
+# Composant    : libexemple1 1.2.3-1 (paquet Debian de l'image de base)
+# Justification: le correctif Debian n'est pas encore publié pour la
+#                version stable. La fonction vulnérable (décompression
+#                de fichiers fournis par l'utilisateur) n'est jamais
+#                appelée par VinciTasks, qui ne traite que du JSON et
+#                du YAML texte.
+# Mesure       : surveillance hebdomadaire (scan planifié du lundi),
+#                reconstruction de l'image dès publication du correctif.
+# Validé par   : J. Martin, RSSI (fictif)
+# Créée le     : 2026-12-02
+# Expire le    : 2027-01-01
+# CVE-2026-00001 exp:2027-01-01
