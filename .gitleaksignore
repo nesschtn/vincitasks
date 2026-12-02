@@ -1,0 +1,3 @@
+# STORAGE_SECRET_ACCESS_KEY exposée dans app/config.py (commit 633072e)
+# Clé révoquée et remplacée le 2026-12-02, valeur stockée dans le coffre GitHub (PSSI R1/R7)
+633072ef5e1b34c041435c607d051e671156cc46:app/config.py:generic-api-key:10
