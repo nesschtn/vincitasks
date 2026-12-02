@@ -14,6 +14,11 @@ ENV APP_VERSION=${APP_VERSION} \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Correctifs de sécurité de l'OS (PSSI R3/R5)
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+    
 # Utilisateur non root
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
 
