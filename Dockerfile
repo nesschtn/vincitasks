@@ -18,6 +18,9 @@ ENV APP_VERSION=${APP_VERSION} \
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
+
+# Outils d'installation inutiles à l'exécution : retirés pour réduire la surface d'attaque (R5)
+RUN pip uninstall -y pip setuptools wheel || true
     
 # Utilisateur non root
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
