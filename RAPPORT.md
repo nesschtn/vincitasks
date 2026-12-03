@@ -473,4 +473,97 @@ CodeQL suit le **flux de données** : il montre que la valeur provient de la req
 
 **Avertissements relevés dans les runs** : *CodeQL Action v3 will be deprecated in December 2026* (le sujet impose `upload-sarif@v3`, il faudra passer en v4), et *Node.js 20 is deprecated* pour gitleaks-action, upload-sarif et upload-artifact. Ces montées de version seront proposées par Dependabot.
 
+### Partie C – Remédiation, non-régression et conformité
+
+Les corrections des étapes 9 à 11 ont été faites sur une même branche, fusionnée par la PR #45 (branche `sec/pipeline-securite`, et non `fix/securite` comme le suggérait le sujet : elle regroupe le pipeline de la partie B et les corrections). Les nouveaux contrôles étant obligatoires, aucune fusion n'était possible avant que **tous** les problèmes soient corrigés.
+
+#### 9. Correction du code et tests de non-régression
+
+**Méthode : le test d'abord.** Les tests de `tests/test_security.py` ont été écrits et exécutés sur l'ancien code **avant** toute correction (commit `test:` séparé du commit `fix:` dans l'historique).
+
+| Test | Faille ciblée | Ancien code | Code corrigé |
+|---|---|---|---|
+| `test_recherche_injection_sql` : `?q=' OR '1'='1` ne renvoie aucune tâche | Injection SQL (Bandit B608, CodeQL High) | ❌ échec : la requête renvoyait **toutes** les tâches | ✅ |
+| `test_recherche_fonctionne_toujours` | Pas de régression fonctionnelle | ✅ | ✅ |
+| `test_import_yaml_refuse_objet_python` : `!!python/object/apply:os.system` doit renvoyer 400 | Désérialisation YAML (Bandit B506, Semgrep, CodeQL Critical) | ❌ échec : réponse 201, et la commande `echo vulnerable` a **réellement été exécutée** pendant le test | ✅ |
+| `test_import_yaml_valide` | Pas de régression fonctionnelle | ✅ | ✅ |
+| `test_serveur_dev_sans_debug` | Débogueur Werkzeug activé (CodeQL High) | ❌ échec | ✅ |
+| `test_serveur_dev_sans_ecoute_toutes_interfaces` | Écoute sur `0.0.0.0` (Bandit B104) | ❌ échec | ✅ |
+
+**Résultat :** sur l'ancien code, **4 échecs et 2 succès**. Après correction, **15 tests passent** (9 existants et 6 nouveaux), ruff est OK, et bandit ne remonte plus aucun problème (`No issues identified`).
+
+**Corrections :**
+- **Injection SQL** (`app/routes.py`, `search_tasks`) : requête **paramétrée** (`LIKE ?` avec `f"%{q}%"` passé en paramètre). La saisie de l'utilisateur est transmise comme une donnée, jamais interprétée comme du SQL.
+- **Désérialisation YAML** (`app/routes.py`, `import_tasks`) : `yaml.safe_load`, qui n'instancie que des types simples (listes, chaînes, nombres). Un document invalide ou contenant une balise Python est rejeté avec un code **400**, et seul une liste est acceptée.
+- **Serveur de développement** (`wsgi.py`) : `app.run(host="127.0.0.1", port=8000, debug=False)`. Ce bloc ne sert qu'à lancer l'application à la main. En production, gunicorn écoute toujours sur `0.0.0.0:8000` via le `CMD` du Dockerfile, ce qui est nécessaire dans un conteneur.
+
+Les deux tests « fonctionne toujours » garantissent qu'une faille n'a pas été « corrigée » en cassant la fonctionnalité. Ces tests font désormais partie de la CI : toute réintroduction de ces failles fera échouer le pipeline.
+
+#### 10. Mise à jour des dépendances
+
+| Paquet | Avant | Après | Motif |
+|---|---|---|---|
+| Flask | 3.0.3 | 3.1.3 | 1 vulnérabilité |
+| Werkzeug | 3.0.3 | 3.1.9 | 7 vulnérabilités. C'est aussi la version minimale requise par Flask 3.1 |
+| Jinja2 | 3.1.4 | 3.1.6 | 3 vulnérabilités |
+| requests | 2.31.0 | 2.34.2 | 3 vulnérabilités |
+| gunicorn | 22.0.0 | 27.0.1 | Version testée en CI par Dependabot (PR #38) |
+| PyYAML | 6.0.2 | 6.0.4 | Version proposée par Dependabot (PR #40) |
+| urllib3 (transitive) | non figée (2.7.0 dans l'image) | 2.8.0 | 2 CVE HIGH détectées par Trivy dans l'image |
+
+Flask et Werkzeug ont été mis à jour **ensemble**, ce qui résout le conflit qui faisait échouer la PR Dependabot de Flask. Après mise à jour : les tests passent, et **`pip-audit -r requirements.txt` ne remonte plus aucune vulnérabilité**.
+
+**Image de conteneur.** Deux problèmes que pip-audit ne pouvait pas voir, car il n'analyse que `requirements.txt` :
+- **CVE-2026-124851** (`libzstd1`, paquet Debian de l'image de base) : ajout d'un `apt-get upgrade` dans l'étape finale du Dockerfile, qui applique les correctifs de sécurité de l'OS à chaque build.
+- **5 vulnérabilités HIGH** dans des paquets Python **non déclarés** présents dans l'image : `msgpack` 1.1.2, `setuptools` 70.3.0 et `urllib3` 2.7.0. urllib3, dépendance transitive de requests, est désormais figée. msgpack et setuptools proviennent des outils d'installation (pip) de l'image de base, inutiles à l'exécution : `pip`, `setuptools` et `wheel` sont **désinstallés de l'image finale**. L'image est ainsi plus minimale (R5).
+
+Seul le scan de l'image révèle ce qui est réellement livré, d'où l'importance du job Image.
+
+#### 11. Exception documentée (`.trivyignore`)
+
+Après correction, aucune vulnérabilité HIGH ou CRITICAL corrigeable ne subsiste. Une **exception fictive** démontre le format attendu :
+
+```
+# Identifiant  : CVE-2026-00001 (fictive)
+# Composant    : libexemple1 1.2.3-1 (paquet Debian de l'image de base)
+# Justification: correctif Debian pas encore publié ; la fonction vulnérable
+#                (décompression de fichiers fournis par l'utilisateur) n'est
+#                jamais appelée par VinciTasks.
+# Mesure       : scan planifié chaque lundi, reconstruction de l'image dès
+#                publication du correctif.
+# Validé par   : J. Martin, RSSI (fictif)
+# Créée le     : 2026-12-02
+# Expire le    : 2027-01-01
+# CVE-2026-00001 exp:2027-01-01
+```
+
+- Le suffixe **`exp:AAAA-MM-JJ`** est géré par Trivy : à cette date, l'exception **expire automatiquement**, et le pipeline redevient bloquant. La règle R8 (30 jours maximum) est ainsi appliquée par l'outil, et non laissée à la mémoire de l'équipe.
+- La ligne de l'exception fictive est **commentée** : la CVE étant inventée, une ligne active pourrait masquer par erreur une vraie vulnérabilité portant ce numéro.
+
+#### 12. Matrice de conformité PSSI
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+|---|---|---|---|---|
+| **R1** · Aucun secret dans le code ni l'historique, révocation sous 24 h | gitleaks (version figée) ; hook pre-commit gitleaks ; *Secret scanning* et *Push protection* de GitHub | `security.yml` › `Secrets (gitleaks)` à chaque PR et push, **historique complet** chaque lundi et à la demande ; poste du développeur ; serveur GitHub | Résumé du job, artefact `gitleaks-results.sarif`, refus du commit (capture), `.gitleaksignore` daté | Les secrets révoqués **restent dans l'historique** (dérogation à faire valider, R8). Les secrets à faible entropie échappent à gitleaks (`SECRET_KEY` non détectée). La **révocation sous 24 h** reste une procédure humaine, non automatisée. Le hook local peut être absent ou contourné (`--no-verify`). |
+| **R2** · Revue distincte et approbation tracée avant déploiement | Ruleset sur `main` : PR obligatoire, 1 approbation, revue des Code Owners, checks obligatoires, push forcé et suppression interdits ; environnement `production` avec *Required reviewers* et *Prevent self-review* | GitHub (ruleset) ; `cd.yml` › `deploy-production` et `rollback.yml` (`environment: production`) | Historique des revues de PR, journal des déploiements (qui a approuvé, quand), résumé de déploiement | L'option **« Allow administrators to bypass »** est cochée sur l'environnement `production` : un administrateur peut contourner l'approbation. Avec une petite équipe, l'indisponibilité d'un relecteur bloque les livraisons, ce qui crée une tentation de contournement. |
+| **R3** · Aucune vulnérabilité HIGH/CRITICAL corrigeable en production | pip-audit ; Trivy `fs` et Trivy `image` (`HIGH,CRITICAL`, `ignore-unfixed`, bloquants) ; Dependabot hebdomadaire | `security.yml` › `Dépendances (pip-audit, Trivy)` et `Image (Trivy, SBOM)`, à chaque PR et push, et chaque lundi | Logs des jobs, PR Dependabot, statut des checks requis | Le scan ne protège que **le code au moment de la fusion** : une CVE publiée après la mise en production n'est vue qu'au scan du lundi, sans redéploiement automatique. Les vulnérabilités **sans correctif** (`ignore-unfixed`) sont acceptées sans analyse. Les dépendances transitives ne sont pas toutes figées. **Proposition :** fichier de verrouillage avec empreintes (`pip-compile --generate-hashes`) et scan quotidien de l'image en production. |
+| **R4** · Analyse de sécurité automatisée à chaque modification, anomalies ≥ moyennes bloquantes | Bandit (`--severity-level medium`, bloquant) ; Semgrep (`p/python`, `p/owasp-top-ten`) ; CodeQL (default setup) ; tests de non-régression | `security.yml` › `SAST (Bandit)` (check obligatoire) et `SAST (Semgrep)` ; CodeQL ; `ci.yml` › `Tests` | Logs Bandit, alertes SARIF dans *Security › Code scanning*, tests `test_security.py` | **Semgrep et CodeQL ne sont pas bloquants** : une alerte High de CodeQL n'empêcherait pas une fusion si Bandit ne la voit pas. Les outils SAST ont des faux négatifs et des faux positifs. **Proposition :** rendre CodeQL obligatoire au-dessus d'un seuil (règle *Code scanning* du ruleset), après une phase de tri. |
+| **R5** · Image de base minimale maintenue, sans root, analysée avant publication | Image `python:3.12-slim` multi-stage, `apt-get upgrade`, pip et setuptools retirés, `USER 10001` ; Trivy `image` | `Dockerfile` ; `security.yml` › `Image (Trivy, SBOM)` | Log Trivy image, `docker exec … id` → `uid=10001` | **L'image analysée n'est pas l'image publiée** : `security.yml` construit sa propre image pour le scan, tandis que `cd.yml` reconstruit et publie sur GHCR sans attendre le résultat. « Analysée avant publication » n'est donc pas strictement garanti. **Proposition :** scanner dans le job `image` de `cd.yml` **avant** le push, ou publier l'image scannée elle-même (même digest). |
+| **R6** · SBOM produit et conservé pour chaque version livrée | Trivy, format CycloneDX | `security.yml` › `Image (Trivy, SBOM)`, toujours produit (`if: always()`) | Artefact `sbom-cyclonedx`, conservé 90 jours | Le SBOM décrit l'image du scan, **pas chaque version livrée** (pas de SBOM attaché aux tags `v1.x` ni aux releases), et un artefact expire au bout de 90 jours. **Proposition :** générer le SBOM dans `cd.yml` sur l'image publiée, l'attacher à la release GitHub et l'attester (`actions/attest-sbom` ou `cosign attest`). |
+| **R7** · Moindre privilège, secrets dans un coffre dédié | `permissions: {}` puis droits par job ; `persist-credentials: false` ; actions épinglées par SHA ; aucune expression `${{ }}` dans les `run:` ; secrets d'environnement GitHub | Les 4 workflows ; Settings › Environments | Fichiers de workflow (revus en PR), jeton `GITHUB_TOKEN` éphémère | Les secrets GitHub ne sont pas un coffre spécialisé (pas de rotation automatique, pas de secrets dynamiques). **Proposition :** coffre type HashiCorp Vault ou cloud KMS, avec fédération OIDC (pas de secret stocké dans GitHub). Le jeton GHCR (`GITHUB_TOKEN`) reste valable pendant toute la durée du job. |
+| **R8** · Dérogation justifiée, validée par le RSSI, 30 jours max | Expiration automatique des exceptions Trivy (`exp:`) | `.trivyignore`, lu par Trivy dans `security.yml` | `.trivyignore` commenté (identifiant, justification, validateur, dates) | La **validation par le RSSI** n'est qu'un commentaire, non vérifiée techniquement. `.gitleaksignore` n'a pas d'expiration. **Proposition :** désigner le RSSI comme Code Owner de `.trivyignore` et `.gitleaksignore` : toute nouvelle exception exigerait alors son approbation dans la PR. |
+| **R9** · Tests de sécurité dynamiques en recette avant la production | **Non couverte** | — | — | Aucun test dynamique (DAST) : le test de fumée ne vérifie que la version. **Proposition :** ajouter dans `cd.yml`, entre `deploy-recette` et `deploy-production`, un job OWASP ZAP (*baseline scan*) contre l'application déployée en recette, bloquant au-delà d'un seuil (sujet du jour 4). |
+| **R10** · Journaux et preuves conservés au moins 90 jours | Rétention des artefacts fixée à 90 jours (`retention-days: 90`) ; journaux Actions et alertes Code scanning conservés par GitHub | `security.yml` ; paramètres du dépôt | Artefacts (SBOM, SARIF), historique des runs, alertes Code scanning | La rétention des journaux dépend d'un **paramètre du dépôt** (90 jours par défaut, modifiable par un administrateur), et les preuves restent stockées chez GitHub uniquement. **Proposition :** fixer explicitement la rétention et exporter régulièrement les preuves vers un stockage d'archivage immuable. |
+
+**Bilan :** 8 règles sur 10 sont couvertes par des contrôles automatisés (R1 à R8, avec des limites identifiées). R9 n'est **pas couverte**, et R10 l'est par les paramètres de GitHub plutôt que par le pipeline. Les limites les plus importantes à traiter en priorité sont : l'**image publiée non analysée** avant publication (R5), le **SBOM non attaché aux versions** (R6), et l'**absence de DAST** (R9).
+
+#### Bonus
+
+L'activation de *Advanced Security* a activé l'analyse **CodeQL** automatique de GitHub (« default setup »). Ses 3 alertes recoupent les résultats de Bandit et Semgrep (voir partie B), et CodeQL les classe plus haut (Critical et High), car il suit le flux de données de la requête jusqu'à la fonction dangereuse.
+
+#### Difficultés rencontrées (partie C)
+
+- **Saut de ligne manquant** (W292) sur trois fichiers collés depuis l'éditeur : le job Lint a échoué, empêchant les tests de tourner (`needs: lint`). Corrigé avec `ruff check . --fix`.
+- **Paquets non déclarés dans l'image** (msgpack, setuptools, urllib3) : invisibles pour pip-audit, détectés uniquement par le scan de l'image. Voir l'étape 10.
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
